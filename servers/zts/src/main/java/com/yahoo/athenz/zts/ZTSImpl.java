@@ -58,6 +58,7 @@ import com.yahoo.athenz.common.server.status.StatusCheckerFactory;
 import com.yahoo.athenz.common.server.store.ChangeLogStore;
 import com.yahoo.athenz.common.server.store.ChangeLogStoreFactory;
 import com.yahoo.athenz.common.server.util.ConfigProperties;
+import com.yahoo.athenz.common.server.util.AuthzHelper;
 import com.yahoo.athenz.common.server.util.PrincipalUtils;
 import com.yahoo.athenz.common.server.util.ResourceUtils;
 import com.yahoo.athenz.common.server.util.ServletRequestUtil;
@@ -76,6 +77,8 @@ import com.yahoo.athenz.zms.DomainData;
 import com.yahoo.athenz.zms.PolicyBundle;
 import com.yahoo.athenz.zms.RoleMeta;
 import com.yahoo.athenz.zms.TagValueList;
+import com.yahoo.athenz.zts.abac.AbacAccessEvaluator;
+import com.yahoo.athenz.zts.abac.OpaAbacAccessEvaluator;
 import com.yahoo.athenz.zts.bundle.PolicyBundleArchiveBuilder;
 import com.yahoo.athenz.zts.bundle.SignatureHasher;
 import com.yahoo.athenz.zts.cache.DataCache;
@@ -261,6 +264,9 @@ public class ZTSImpl implements ZTSHandler {
 
     protected Http.AuthorityList authorities = null;
     protected ZTSAuthorizer authorizer;
+    protected AbacAccessEvaluator abacAccessEvaluator;
+    protected Set<String> abacDomains = Collections.emptySet();
+    protected Set<String> abacUserAttributes = Collections.emptySet();
     protected static Validator validator;
     protected NotificationManager notificationManager = null;
     protected StatusChecker statusChecker = null;
@@ -392,6 +398,7 @@ public class ZTSImpl implements ZTSHandler {
         // set our authorizer
 
         authorizer = new ZTSAuthorizer(dataStore);
+        loadAbacSettings();
 
         // create our instance certificate and provider managers
 
@@ -481,6 +488,46 @@ public class ZTSImpl implements ZTSHandler {
                 .signingKeys(keyAlgoForJsonWebObjects, privateRSAKey, privateECKey, privateOrigKey)
                 .legacyFlow(this::processAccessTokenRequestType)
                 .build());
+    }
+
+    void loadAbacSettings() {
+        abacDomains = parseAbacCsv(System.getProperty(ZTSConsts.ZTS_PROP_ABAC_DOMAINS), true);
+        if (abacDomains.isEmpty()) {
+            return;
+        }
+
+        abacUserAttributes = parseAbacCsv(System.getProperty(ZTSConsts.ZTS_PROP_ABAC_USER_ATTRIBUTES), false);
+        if (!abacUserAttributes.isEmpty() && (userAuthority == null
+                || !userAuthority.booleanAttributesSupported().containsAll(abacUserAttributes))) {
+            throw new IllegalArgumentException("Unsupported ABAC user authority attribute");
+        }
+
+        String evaluatorClass = System.getProperty(ZTSConsts.ZTS_PROP_ABAC_EVALUATOR_CLASS);
+        if (evaluatorClass != null && !evaluatorClass.isBlank()) {
+            try {
+                abacAccessEvaluator = (AbacAccessEvaluator) Class.forName(evaluatorClass)
+                        .getDeclaredConstructor().newInstance();
+            } catch (ReflectiveOperationException | ClassCastException ex) {
+                throw new IllegalArgumentException("Invalid ABAC evaluator class", ex);
+            }
+        } else {
+            String decisionUrl = System.getProperty(ZTSConsts.ZTS_PROP_ABAC_OPA_URL);
+            if (decisionUrl == null || decisionUrl.isBlank()) {
+                throw new IllegalArgumentException("ABAC domains require an OPA decision URL");
+            }
+            abacAccessEvaluator = new OpaAbacAccessEvaluator(decisionUrl);
+        }
+    }
+
+    static Set<String> parseAbacCsv(String value, boolean lowerCase) {
+        if (value == null || value.isBlank()) {
+            return Collections.emptySet();
+        }
+        return Arrays.stream(value.split(","))
+                .map(String::trim)
+                .filter(item -> !item.isEmpty())
+                .map(item -> lowerCase ? item.toLowerCase(Locale.ROOT) : item)
+                .collect(Collectors.toUnmodifiableSet());
     }
 
     void loadExternalProviderConfigManager() {
@@ -6797,6 +6844,8 @@ public class ZTSImpl implements ZTSHandler {
 
         final String domainName = principal.getDomain();
         setRequestDomain(ctx, domainName);
+        final boolean abacCandidate = !abacDomains.isEmpty() && principal.getRoles() == null;
+        final Principal authenticatedPrincipal = principal;
 
         // if the check principal is given then we need to carry out the access
         // check against that principal
@@ -6809,9 +6858,106 @@ public class ZTSImpl implements ZTSHandler {
         // or not the principal has access to the resource
 
         ResourceAccess access = new ResourceAccess();
+        if (abacCandidate) {
+            String resourceDomain = AuthzHelper.retrieveResourceDomain(resource, action, trustDomain);
+            if (resourceDomain != null && abacDomains.contains(resourceDomain.toLowerCase(Locale.ROOT))) {
+                access.setGranted(AuthzHelper.authorityAuthorizationAllowed(authenticatedPrincipal)
+                        && evaluateAbacAccess(action, resource, resourceDomain,
+                        principal, trustDomain, caseSensitive, caller, domainName));
+                return access;
+            }
+        }
         access.setGranted(authorizer.access(action, resource, principal, trustDomain, caseSensitive));
 
         return access;
+    }
+
+    boolean evaluateAbacAccess(String action, String resource, String resourceDomain, Principal principal,
+            String trustDomain, boolean caseSensitive, String caller, String principalDomain) {
+
+        DataCache resourceCache = dataStore.getDataCache(resourceDomain.toLowerCase(Locale.ROOT));
+        if (resourceCache == null) {
+            throw notFoundError("No such domain: " + resourceDomain, caller, resourceDomain, principalDomain);
+        }
+        if (abacAccessEvaluator == null || principal.getName() == null || principal.getDomain() == null) {
+            return false;
+        }
+        try {
+            return abacAccessEvaluator.evaluate(createAbacInput(action, resource, resourceDomain,
+                    principal, trustDomain, caseSensitive, resourceCache));
+        } catch (RuntimeException ex) {
+            LOGGER.warn("ABAC evaluation failed for domain {}", resourceDomain, ex);
+            return false;
+        }
+    }
+
+    Map<String, Object> createAbacInput(String action, String resource, String resourceDomain,
+            Principal principal, String trustDomain, boolean caseSensitive, DataCache resourceCache) {
+
+        Map<String, Object> input = new LinkedHashMap<>();
+        input.put("subject", createAbacSubject(principal));
+        input.put("action", action);
+        input.put("resource", resource);
+        input.put("resourceDomain", resourceDomain.toLowerCase(Locale.ROOT));
+        input.put("resourceDomainTags", abacTags(resourceCache.getDomainData().getTags()));
+        input.put("caseSensitive", caseSensitive);
+        if (trustDomain != null) {
+            input.put("trustDomain", trustDomain);
+        }
+        return input;
+    }
+
+    Map<String, Object> createAbacSubject(Principal principal) {
+        Map<String, Object> subject = new LinkedHashMap<>();
+        subject.put("domain", principal.getDomain());
+        subject.put("name", principal.getName());
+        subject.put("fullName", principal.getFullName());
+        subject.put("state", String.valueOf(principal.getState()));
+
+        boolean isUser = userDomain.equalsIgnoreCase(principal.getDomain());
+        subject.put("type", isUser ? "user" : "service");
+        if (principal.getIP() != null) {
+            subject.put("ip", principal.getIP());
+        }
+        if (principal.getApplicationId() != null) {
+            subject.put("applicationId", principal.getApplicationId());
+        }
+        if (isUser) {
+            Map<String, Boolean> attributes = new LinkedHashMap<>();
+            for (String attribute : abacUserAttributes) {
+                attributes.put(attribute, userAuthority.isAttributeSet(principal.getName(), attribute));
+            }
+            subject.put("attributes", attributes);
+        } else {
+            subject.put("tags", abacServiceTags(principal));
+        }
+        return subject;
+    }
+
+    Map<String, List<String>> abacServiceTags(Principal principal) {
+        DomainData subjectDomain = dataStore.getDomainData(principal.getDomain().toLowerCase(Locale.ROOT));
+        if (subjectDomain == null || subjectDomain.getServices() == null) {
+            return Collections.emptyMap();
+        }
+        for (com.yahoo.athenz.zms.ServiceIdentity service : subjectDomain.getServices()) {
+            if (principal.getFullName().equalsIgnoreCase(service.getName())) {
+                return abacTags(service.getTags());
+            }
+        }
+        return Collections.emptyMap();
+    }
+
+    static Map<String, List<String>> abacTags(Map<String, TagValueList> tags) {
+        if (tags == null || tags.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        Map<String, List<String>> values = new LinkedHashMap<>();
+        tags.forEach((key, value) -> {
+            if (value != null && value.getList() != null) {
+                values.put(key, List.copyOf(value.getList()));
+            }
+        });
+        return values;
     }
 
     @Override

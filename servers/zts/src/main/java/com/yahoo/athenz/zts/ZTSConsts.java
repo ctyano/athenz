@@ -226,6 +226,10 @@ public final class ZTSConsts {
     public static final String ZTS_PROP_MAX_AUTHZ_DETAILS_LENGTH         = "athenz.zts.max_authz_details_length";
     public static final String ZTS_PROP_ROLE_BASED_AUTHZ_SUPPORT         = "athenz.zts.role_based_authz_support";
     public static final String ZTS_PROP_AUTHZ_CASE_SENSITIVE_MODE        = "athenz.zts.authz_case_sensitive_mode";
+    public static final String ZTS_PROP_ABAC_DOMAINS                     = "athenz.zts.abac_domains";
+    public static final String ZTS_PROP_ABAC_OPA_URL                     = "athenz.zts.abac_opa_url";
+    public static final String ZTS_PROP_ABAC_EVALUATOR_CLASS             = "athenz.zts.abac_evaluator_class";
+    public static final String ZTS_PROP_ABAC_USER_ATTRIBUTES             = "athenz.zts.abac_user_attributes";
     public static final String ZTS_PROP_VALIDATE_ROLE_CERT_DNS_NAMES     = "athenz.zts.validate_role_cert_dns_names";
     public static final String ZTS_PROP_VALIDATE_CERT_URI_SCHEMES        = "athenz.zts.validate_cert_uri_schemes";
 

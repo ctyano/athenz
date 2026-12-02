@@ -61,6 +61,7 @@ import com.yahoo.athenz.zms.*;
 import com.yahoo.athenz.zts.ZTSAuthorizer.AccessStatus;
 import com.yahoo.athenz.zts.ZTSImpl.AthenzObject;
 import com.yahoo.athenz.zts.ZTSImpl.ServiceX509RefreshRequestStatus;
+import com.yahoo.athenz.zts.abac.AbacAccessEvaluator;
 import com.yahoo.athenz.zts.cache.DataCache;
 import com.yahoo.athenz.zts.cache.DataCacheTest;
 import com.yahoo.athenz.zts.cert.InstanceCertManager;
@@ -4088,6 +4089,132 @@ public class ZTSImplTest {
         assertFalse(access.getGranted());
 
         store.getCacheStore().invalidate(domainName);
+    }
+
+    @Test
+    public void testAbacUserAccessAndRbacIsolation() {
+        final String domainName = "abac-user-access";
+        DataCache domain = new DataCache();
+        DomainData domainData = new DomainData().setName(domainName);
+        domainData.setTags(Map.of("classification", new TagValueList().setList(List.of("internal"))));
+        Role role = ZTSTestUtils.createRoleObject(domainName, "readers", zts.userDomain + ".alice");
+        domainData.setRoles(List.of(role));
+        Policy policy = ZTSTestUtils.createPolicyObject(domainName, "readers", role.getName(),
+                false, "read", domainName + ":document", AssertionEffect.ALLOW);
+        domainData.setPolicies(new SignedPolicies().setContents(new DomainPolicies().setPolicies(List.of(policy))));
+        domain.setDomainData(domainData);
+        store.getCacheStore().put(domainName, domain);
+
+        Authority userAuthority = Mockito.mock(Authority.class);
+        Mockito.when(userAuthority.isAttributeSet("alice", "employee")).thenReturn(true);
+        zts.userAuthority = userAuthority;
+        zts.abacUserAttributes = Set.of("employee");
+        zts.abacDomains = Set.of(domainName);
+        AtomicReference<Map<String, Object>> captured = new AtomicReference<>();
+        zts.abacAccessEvaluator = input -> {
+            captured.set(input);
+            return false;
+        };
+
+        Principal principal = SimplePrincipal.create(zts.userDomain, "alice", "test-token");
+        ResourceContext ctx = createResourceContext(principal);
+        assertTrue(zts.authorizer.access("read", domainName + ":document", principal, null));
+        assertFalse(zts.getResourceAccess(ctx, "read", domainName + ":document", null, null).getGranted());
+
+        @SuppressWarnings("unchecked")
+        Map<String, Object> subject = (Map<String, Object>) captured.get().get("subject");
+        assertEquals(subject.get("type"), "user");
+        assertEquals(subject.get("attributes"), Map.of("employee", true));
+        assertEquals(captured.get().get("resourceDomainTags"), Map.of("classification", List.of("internal")));
+
+        zts.abacAccessEvaluator = input -> true;
+        assertTrue(zts.getResourceAccessExt(ctx, "read", domainName + ":other", null, null, false).getGranted());
+        zts.abacDomains = Collections.emptySet();
+        assertFalse(zts.getResourceAccess(ctx, "read", domainName + ":other", null, null).getGranted());
+        store.getCacheStore().invalidate(domainName);
+    }
+
+    @Test
+    public void testAbacServiceTagsAndFailureClosed() {
+        final String resourceDomainName = "abac-service-access";
+        DataCache resourceDomain = new DataCache();
+        resourceDomain.setDomainData(new DomainData().setName(resourceDomainName));
+        store.getCacheStore().put(resourceDomainName, resourceDomain);
+
+        DataCache serviceDomain = new DataCache();
+        serviceDomain.setDomainData(new DomainData().setName("backend").setServices(List.of(
+                new ServiceIdentity().setName("backend.api").setTags(Map.of(
+                        "environment", new TagValueList().setList(List.of("prod")))))));
+        store.getCacheStore().put("backend", serviceDomain);
+
+        zts.abacDomains = Set.of(resourceDomainName);
+        AtomicReference<Map<String, Object>> captured = new AtomicReference<>();
+        zts.abacAccessEvaluator = input -> {
+            captured.set(input);
+            return true;
+        };
+        Principal principal = SimplePrincipal.create("backend", "api", "test-token");
+        ResourceContext ctx = createResourceContext(principal);
+        assertTrue(zts.getResourceAccess(ctx, "read", resourceDomainName + ":document", null, null).getGranted());
+        @SuppressWarnings("unchecked")
+        Map<String, Object> subject = (Map<String, Object>) captured.get().get("subject");
+        assertEquals(subject.get("type"), "service");
+        assertEquals(subject.get("tags"), Map.of("environment", List.of("prod")));
+
+        zts.abacAccessEvaluator = input -> { throw new IllegalStateException("unavailable"); };
+        assertFalse(zts.getResourceAccess(ctx, "read", resourceDomainName + ":document", null, null).getGranted());
+        zts.abacDomains = Set.of("missing-abac-domain");
+        try {
+            zts.getResourceAccess(ctx, "read", "missing-abac-domain:document", null, null);
+            fail();
+        } catch (ResourceException ex) {
+            assertEquals(ex.getCode(), 404);
+        }
+        store.getCacheStore().invalidate(resourceDomainName);
+        store.getCacheStore().invalidate("backend");
+    }
+
+    @Test
+    public void testAbacKeepsRoleTokensOnRbacAndAuthorityDeny() {
+        final String domainName = "abac-isolation";
+        zts.abacDomains = Set.of(domainName);
+        zts.abacAccessEvaluator = input -> { fail("ABAC must not evaluate this request"); return true; };
+        zts.authorizer = Mockito.mock(ZTSAuthorizer.class);
+
+        Principal rolePrincipal = SimplePrincipal.create(domainName, "test-role-token", List.of("readers"), null);
+        ResourceContext roleCtx = createResourceContext(rolePrincipal);
+        Mockito.when(zts.authorizer.access("read", domainName + ":document", rolePrincipal, null, false))
+                .thenReturn(true);
+        assertTrue(zts.getResourceAccessCheck(roleCtx, rolePrincipal, "read", domainName + ":document",
+                null, null, false, "getResourceAccess").getGranted());
+
+        Authority deniedAuthority = Mockito.mock(Authority.class);
+        Mockito.when(deniedAuthority.allowAuthorization()).thenReturn(false);
+        Principal user = SimplePrincipal.create(zts.userDomain, "alice", "test-token", deniedAuthority);
+        ResourceContext userCtx = createResourceContext(user);
+        assertFalse(zts.getResourceAccessCheck(userCtx, user, "read", domainName + ":document",
+                null, null, false, "getResourceAccess").getGranted());
+    }
+
+    public static class TestAbacAccessEvaluator implements AbacAccessEvaluator {
+        @Override
+        public boolean evaluate(Map<String, Object> input) {
+            return true;
+        }
+    }
+
+    @Test
+    public void testLoadCustomAbacEvaluator() {
+        System.setProperty(ZTSConsts.ZTS_PROP_ABAC_DOMAINS, " SPORTS, reports ");
+        System.setProperty(ZTSConsts.ZTS_PROP_ABAC_EVALUATOR_CLASS, TestAbacAccessEvaluator.class.getName());
+        try {
+            zts.loadAbacSettings();
+            assertEquals(zts.abacDomains, Set.of("sports", "reports"));
+            assertTrue(zts.abacAccessEvaluator instanceof TestAbacAccessEvaluator);
+        } finally {
+            System.clearProperty(ZTSConsts.ZTS_PROP_ABAC_DOMAINS);
+            System.clearProperty(ZTSConsts.ZTS_PROP_ABAC_EVALUATOR_CLASS);
+        }
     }
 
     @Test
