@@ -27,6 +27,7 @@ public class CertificateIdentity {
 
     private String domain;
     private String service;
+    private String externalMemberName;
     private List<String> roles;
     private String rolePrincipalName;
     private X509Certificate x509Certificate;
@@ -60,8 +61,20 @@ public class CertificateIdentity {
         this.rolePrincipalName = rolePrincipalName;
     }
 
+    public static CertificateIdentity forExternalMember(final String domain, final String fullName,
+            X509Certificate x509Certificate) {
+        CertificateIdentity identity = new CertificateIdentity(domain, null, null, x509Certificate);
+        identity.externalMemberName = fullName;
+        return identity;
+    }
+
     public String getPrincipalName() {
-        return AthenzUtils.getPrincipalName(this.domain, this.service);
+        return externalMemberName == null ? AthenzUtils.getPrincipalName(this.domain, this.service)
+                : externalMemberName;
+    }
+
+    public boolean isExternalMember() {
+        return externalMemberName != null;
     }
 
     public String getRolePrincipalName() {

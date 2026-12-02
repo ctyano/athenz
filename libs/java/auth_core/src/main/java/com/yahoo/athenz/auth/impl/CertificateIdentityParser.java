@@ -18,6 +18,7 @@ package com.yahoo.athenz.auth.impl;
 import java.security.cert.X509Certificate;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 import jakarta.servlet.http.HttpServletRequest;
 import com.yahoo.athenz.auth.AuthorityConsts;
@@ -105,6 +106,19 @@ public class CertificateIdentityParser {
 
         if (this.excludedPrincipalSet != null && this.excludedPrincipalSet.contains(principalName)) {
             throw new CertificateIdentityException("Principal is excluded");
+        }
+
+        // External member names use domain:ext.name. The member name can contain
+        // dots or even ":role.", so handle it before role and service identities.
+
+        int entityIdx = principalName.indexOf(AuthorityConsts.ATHENZ_PRINCIPAL_ENTITY_CHAR);
+        if (entityIdx != -1 && principalName.regionMatches(entityIdx, AuthorityConsts.EXT_SEP, 0,
+                AuthorityConsts.EXT_SEP.length())) {
+            if (entityIdx == 0 || principalName.length() == entityIdx + AuthorityConsts.EXT_SEP.length()) {
+                throw new CertificateIdentityException("Principal is not a valid external member identity");
+            }
+            return CertificateIdentity.forExternalMember(principalName.substring(0, entityIdx).toLowerCase(Locale.ROOT),
+                    principalName.toLowerCase(Locale.ROOT), x509Cert);
         }
 
         // For role cert, the principal information is in the SAN uri and/or email

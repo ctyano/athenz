@@ -25,6 +25,7 @@ import java.util.Arrays;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.function.BiFunction;
+import javax.security.auth.x500.X500Principal;
 import jakarta.servlet.http.HttpServletRequest;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
@@ -106,6 +107,49 @@ public class CertificateIdentityParserTest {
         assertEquals(certId.getDomain(), "athenz");
         assertEquals(certId.getService(), "syncer");
         assertNull(certId.getRoles());
+    }
+
+    @Test
+    public void testParseExternalMemberCertificate() throws Exception {
+        X509Certificate cert = Mockito.mock(X509Certificate.class);
+        Mockito.when(cert.getSubjectX500Principal()).thenReturn(
+                new X500Principal("CN=Email:ext.User@Example.COM,O=Athenz"));
+
+        CertificateIdentityParser parser = new CertificateIdentityParser(null, false);
+        CertificateIdentity certId = parser.parse(new X509Certificate[]{cert});
+
+        assertTrue(certId.isExternalMember());
+        assertEquals(certId.getDomain(), "email");
+        assertNull(certId.getService());
+        assertEquals(certId.getPrincipalName(), "email:ext.user@example.com");
+        assertNull(certId.getRoles());
+        assertSame(certId.getX509Certificate(), cert);
+
+        // An external member name containing the role separator is still an
+        // external member and must never be interpreted as a role certificate.
+        Mockito.when(cert.getSubjectX500Principal()).thenReturn(
+                new X500Principal("CN=email:ext.user:role.admin,O=Athenz"));
+        certId = parser.parse(new X509Certificate[]{cert});
+        assertTrue(certId.isExternalMember());
+        assertEquals(certId.getPrincipalName(), "email:ext.user:role.admin");
+        assertNull(certId.getRoles());
+    }
+
+    @Test
+    public void testParseExternalMemberCertificateInvalidAndExcluded() {
+        X509Certificate cert = Mockito.mock(X509Certificate.class);
+        Mockito.when(cert.getSubjectX500Principal()).thenReturn(new X500Principal("CN=email:ext."));
+        CertificateIdentityParser invalidParser = new CertificateIdentityParser(null, false);
+        CertificateIdentityException ex = expectThrows(CertificateIdentityException.class,
+                () -> invalidParser.parse(new X509Certificate[]{cert}));
+        assertEquals(ex.getMessage(), "Principal is not a valid external member identity");
+
+        Mockito.when(cert.getSubjectX500Principal()).thenReturn(new X500Principal("CN=email:ext.user@example.com"));
+        CertificateIdentityParser excludedParser = new CertificateIdentityParser(
+                new HashSet<>(Arrays.asList("email:ext.user@example.com")), false);
+        ex = expectThrows(CertificateIdentityException.class,
+                () -> excludedParser.parse(new X509Certificate[]{cert}));
+        assertEquals(ex.getMessage(), "Principal is excluded");
     }
 
     @Test

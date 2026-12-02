@@ -271,6 +271,20 @@ public class SimplePrincipalTest {
     }
 
     @Test
+    public void testAuthenticatedExternalMemberPrincipal() {
+        Authority authority = Mockito.mock(Authority.class);
+        Principal principal = SimplePrincipal.createExternalMember("email", "email:ext.user@example.com",
+                "certificate", authority);
+
+        assertEquals(principal.getDomain(), "email");
+        assertNull(principal.getName());
+        assertEquals(principal.getFullName(), "email:ext.user@example.com");
+        assertEquals(principal.toString(), "email:ext.user@example.com");
+        assertEquals(principal.getCredentials(), "certificate");
+        assertSame(principal.getAuthority(), authority);
+    }
+
+    @Test
     public void testSimplePrincipalExternalMemberEquals() {
 
         Principal p1 = SimplePrincipal.create("external", "external:member1");

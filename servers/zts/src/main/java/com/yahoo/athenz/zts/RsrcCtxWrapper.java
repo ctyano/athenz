@@ -16,6 +16,7 @@
 package com.yahoo.athenz.zts;
 
 import com.yahoo.athenz.auth.Authority;
+import com.yahoo.athenz.auth.AuthorityConsts;
 import com.yahoo.athenz.auth.Authorizer;
 import com.yahoo.athenz.auth.Principal;
 import com.yahoo.athenz.common.ServerCommonConsts;
@@ -139,7 +140,8 @@ public class RsrcCtxWrapper implements ResourceContext {
             return;
         }
         principalValidated = true;
-        if (!userDomain.equals(principal.getDomain())) {
+        if (!userDomain.equals(principal.getDomain()) ||
+                principal.getFullName().startsWith(userDomain + AuthorityConsts.EXT_SEP)) {
             return;
         }
         if (userAuthority.getUserType(principal.getFullName()) != Authority.UserType.USER_ACTIVE) {

@@ -21,7 +21,9 @@ import java.io.FileInputStream;
 import java.io.InputStream;
 import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
+import javax.security.auth.x500.X500Principal;
 
+import org.mockito.Mockito;
 import org.testng.annotations.Test;
 
 import com.yahoo.athenz.auth.Principal;
@@ -83,6 +85,28 @@ public class CertificateAuthorityTest {
             assertNull(principal.getRoles());
             assertFalse(principal.getMtlsRestricted());
         }
+    }
+
+    @Test
+    public void testAuthenticateExternalMemberCertificate() {
+        CertificateAuthority authority = new CertificateAuthority();
+        authority.initialize();
+
+        X509Certificate cert = Mockito.mock(X509Certificate.class);
+        Mockito.when(cert.getSubjectX500Principal()).thenReturn(
+                new X500Principal("CN=email:ext.User@Example.COM,O=Athenz"));
+        Mockito.when(cert.getIssuerX500Principal()).thenReturn(new X500Principal("CN=Athenz CA"));
+
+        Principal principal = authority.authenticate(new X509Certificate[]{cert}, new StringBuilder());
+        assertNotNull(principal);
+        assertEquals(principal.getDomain(), "email");
+        assertNull(principal.getName());
+        assertEquals(principal.getFullName(), "email:ext.user@example.com");
+        assertEquals(principal.toString(), principal.getFullName());
+        assertSame(principal.getAuthority(), authority);
+        assertSame(principal.getX509Certificate(), cert);
+        assertNull(principal.getRoles());
+        assertFalse(principal.getMtlsRestricted());
     }
 
     @Test

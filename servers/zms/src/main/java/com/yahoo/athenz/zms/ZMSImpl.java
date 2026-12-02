@@ -3836,7 +3836,7 @@ public class ZMSImpl implements Authorizer, KeyStore, ZMSHandler {
         // the principals user name must match to the corresponding
         // home domain name for the user
 
-        if (!principal.getDomain().equals(userDomain)) {
+        if (!principal.getDomain().equals(userDomain) || principal.getName() == null) {
             return null;
         }
 

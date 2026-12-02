@@ -17,8 +17,12 @@ package com.yahoo.athenz.zms;
 
 import com.yahoo.athenz.auth.Authority;
 import com.yahoo.athenz.auth.Principal;
+import com.yahoo.athenz.auth.impl.CertificateAuthority;
+import org.mockito.Mockito;
 import org.testng.annotations.*;
 
+import javax.security.auth.x500.X500Principal;
+import java.security.cert.X509Certificate;
 import java.util.List;
 
 import static org.testng.Assert.*;
@@ -107,6 +111,39 @@ public class ZMSExternalMemberTest {
         access = zmsImpl.getAccess(regularCtx, "READ", domainName + ":data", null, externalMember);
         assertTrue(access.getGranted(), "External member should have READ access");
 
+        // Authenticate the external member certificate and exercise the same
+        // principal that a ZMS request receives after mTLS authentication.
+
+        X509Certificate cert = Mockito.mock(X509Certificate.class);
+        Mockito.when(cert.getSubjectX500Principal()).thenReturn(new X500Principal("CN=" + externalMember));
+        Mockito.when(cert.getIssuerX500Principal()).thenReturn(new X500Principal("CN=Athenz CA"));
+        CertificateAuthority certAuthority = new CertificateAuthority();
+        certAuthority.initialize();
+        Principal externalPrincipal = certAuthority.authenticate(new X509Certificate[]{cert}, new StringBuilder());
+        assertNotNull(externalPrincipal);
+        ResourceContext externalCtx = zmsTestInitializer.createResourceContext(externalPrincipal);
+
+        access = zmsImpl.getAccess(externalCtx, "READ", domainName + ":data", null, null);
+        assertTrue(access.getGranted(), "Certificate principal should pass role and policy evaluation");
+        access = zmsImpl.getAccess(externalCtx, "WRITE", domainName + ":data", null, null);
+        assertFalse(access.getGranted(), "The existing policy does not allow WRITE access");
+        assertFalse(zmsImpl.access("update", domainName + ":policy.read-policy", externalPrincipal, null));
+
+        Policy editPolicy = zmsTestInitializer.createPolicyObject(domainName, "edit-policy",
+                roleName, "UPDATE", domainName + ":policy.read-policy", AssertionEffect.ALLOW);
+        zmsImpl.putPolicy(ctx, domainName, "edit-policy", auditRef, false, null, editPolicy);
+        assertTrue(zmsImpl.access("update", domainName + ":policy.read-policy", externalPrincipal, null));
+
+        policy.getAssertions().add(new Assertion()
+                .setRole(domainName + ":role." + roleName)
+                .setAction("WRITE")
+                .setResource(domainName + ":data")
+                .setEffect(AssertionEffect.ALLOW));
+        zmsImpl.putPolicy(externalCtx, domainName, "read-policy", auditRef, false, null, policy);
+        assertEquals(zmsImpl.getPolicy(ctx, domainName, "read-policy").getAssertions().size(), 2);
+        access = zmsImpl.getAccess(externalCtx, "WRITE", domainName + ":data", null, null);
+        assertTrue(access.getGranted(), "The updated policy should allow WRITE access");
+
         // remove the external member from the role
 
         zmsImpl.deleteMembership(ctx, domainName, roleName, externalMember, auditRef, null);
@@ -115,6 +152,7 @@ public class ZMSExternalMemberTest {
 
         access = zmsImpl.getAccess(regularCtx, "READ", domainName + ":data", null, externalMember);
         assertFalse(access.getGranted(), "External member should no longer have READ access after removal");
+        assertFalse(zmsImpl.access("update", domainName + ":policy.read-policy", externalPrincipal, null));
 
         // verify that the regular member still has access
 

@@ -511,7 +511,7 @@ public final class TokenIssuancePolicy {
         // an ID token whose subject is the same Athenz user, even when the token
         // audience is the public client instead of the authenticated principal name.
 
-        if (principal == null || principal.getX509Certificate() == null ||
+        if (principal == null || principal.getX509Certificate() == null || principal.getName() == null ||
                 !userDomain.equals(principal.getDomain())) {
             return false;
         }

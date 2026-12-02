@@ -162,3 +162,19 @@ athenz.zts.external_member_cert.member_name_claim=preferred_username
 - The access token must be signed by the configured IdP and must match the configured audience.
 - The token subject or configured member-name claim must match the requested external member name.
 - Certificates are client-only, short-lived, and cannot be refreshed.
+
+### Using the certificate for ZMS and ZTS authorization
+
+After mTLS authentication, the certificate CN is retained as the full external
+member principal name, for example `email:ext.user@example.com`. ZMS and ZTS
+evaluate this name against their existing role membership and policy assertions.
+The certificate supplies an authenticated identity; it does not grant a role or
+permission by itself. A ZMS update request succeeds only when the external
+member is an active member of a role and an active policy allows that role to
+perform `update` on the requested resource. Explicit deny assertions and
+restricted mTLS certificates continue to block authorization.
+
+This also applies when the external member domain happens to equal the
+configured user domain. Such principals use external member validation and
+policy rules, rather than the user authority's account status check. They are
+not treated as user certificates for public-client token exchange.

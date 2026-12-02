@@ -17,8 +17,10 @@ package com.yahoo.athenz.zts;
 
 import com.yahoo.athenz.auth.Authority;
 import com.yahoo.athenz.auth.Principal;
+import com.yahoo.athenz.auth.impl.CertificateAuthority;
 import com.yahoo.athenz.auth.impl.FilePrivateKeyStore;
 import com.yahoo.athenz.auth.impl.SimplePrincipal;
+import com.yahoo.athenz.auth.token.OAuth2Token;
 import com.yahoo.athenz.auth.util.Crypto;
 import com.yahoo.athenz.common.server.rest.ServerResourceContext;
 import com.yahoo.athenz.common.server.store.ChangeLogStore;
@@ -42,8 +44,10 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.File;
 import java.security.PrivateKey;
+import java.security.cert.X509Certificate;
 import java.util.ArrayList;
 import java.util.List;
+import javax.security.auth.x500.X500Principal;
 
 import static com.yahoo.athenz.common.ServerCommonConsts.PROP_ATHENZ_CONF;
 import static com.yahoo.athenz.common.ServerCommonConsts.ZTS_PROP_FILE_NAME;
@@ -179,6 +183,17 @@ public class ZTSExternalMemberTest {
         access = zts.getResourceAccess(regularCtx, "READ", domainName + ":data", null, externalMember);
         assertTrue(access.getGranted(), "External member should have READ access");
 
+        X509Certificate cert = Mockito.mock(X509Certificate.class);
+        Mockito.when(cert.getSubjectX500Principal()).thenReturn(new X500Principal("CN=" + externalMember));
+        Mockito.when(cert.getIssuerX500Principal()).thenReturn(new X500Principal("CN=Athenz CA"));
+        CertificateAuthority certAuthority = new CertificateAuthority();
+        certAuthority.initialize();
+        Principal externalPrincipal = certAuthority.authenticate(new X509Certificate[]{cert}, new StringBuilder());
+        assertNotNull(externalPrincipal);
+        ResourceContext externalCtx = createResourceContext(externalPrincipal);
+        access = zts.getResourceAccess(externalCtx, "READ", domainName + ":data", null, null);
+        assertTrue(access.getGranted(), "Certificate principal should pass role and policy evaluation");
+
         // reprocess the domain without the external member to simulate removal
 
         Role roleWithoutExtMember = ZTSTestUtils.createRoleObject(domainName, roleName, regularMember);
@@ -194,6 +209,8 @@ public class ZTSExternalMemberTest {
 
         access = zts.getResourceAccess(regularCtx, "READ", domainName + ":data", null, externalMember);
         assertFalse(access.getGranted(), "External member should no longer have READ access after removal");
+        access = zts.getResourceAccess(externalCtx, "READ", domainName + ":data", null, null);
+        assertFalse(access.getGranted(), "Certificate principal should lose access after role removal");
 
         // verify that the regular member still has access
 
@@ -201,6 +218,19 @@ public class ZTSExternalMemberTest {
         assertTrue(access.getGranted(), "Regular member should still have READ access");
 
         store.getCacheStore().invalidate(domainName);
+    }
+
+    @Test
+    public void testExternalMemberCertificateIsNotUserCertificateForTokenExchange() {
+        zts.userDomain = "user";
+        SimplePrincipal externalPrincipal = (SimplePrincipal) SimplePrincipal.createExternalMember(
+                "user", "user:ext.joe@example.com", "certificate", Mockito.mock(Authority.class));
+        externalPrincipal.setX509Certificate(Mockito.mock(X509Certificate.class));
+
+        OAuth2Token subjectToken = Mockito.mock(OAuth2Token.class);
+        Mockito.when(subjectToken.getSubject()).thenReturn(externalPrincipal.getFullName());
+
+        assertFalse(zts.isAuthenticatedUserSubjectToken(externalPrincipal, "public-client", subjectToken, null));
     }
 
     @Test

@@ -139,6 +139,13 @@ public class SimplePrincipal implements Principal {
         return new SimplePrincipal(domain, fullName);
     }
 
+    /**
+     * Create an authenticated external member while retaining its full Athenz name.
+     */
+    public static Principal createExternalMember(String domain, String fullName, String creds, Authority authority) {
+        return new SimplePrincipal(domain, fullName, creds, authority);
+    }
+
     private SimplePrincipal(String domain, String name, String creds, long issueTime, Authority authority) {
         this.domain = domain;
         this.name = name;
@@ -156,8 +163,14 @@ public class SimplePrincipal implements Principal {
     }
 
     private SimplePrincipal(String domain, String fullName) {
+        this(domain, fullName, null, null);
+    }
+
+    private SimplePrincipal(String domain, String fullName, String creds, Authority authority) {
         this.domain = domain;
         this.fullName = fullName;
+        this.creds = creds;
+        this.authority = authority;
     }
 
     public void setUnsignedCreds(String unsignedCreds) {
@@ -269,7 +282,7 @@ public class SimplePrincipal implements Principal {
     
     public String toString() {
         if (roles == null) {
-            return domain + "." + name;
+            return getFullName();
         } else {
             return "ZToken_" + domain + "~" + roles.toString().replace("[", "").replace("]", "");
         }

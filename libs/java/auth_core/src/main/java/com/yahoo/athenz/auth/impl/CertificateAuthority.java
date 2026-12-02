@@ -141,8 +141,11 @@ public class CertificateAuthority implements Authority {
 
         X509Certificate x509Cert = certId.getX509Certificate();
 
-        SimplePrincipal principal = (SimplePrincipal) SimplePrincipal.create(certId.getDomain(),
-                certId.getService(), x509Cert.toString(), this);
+        SimplePrincipal principal = certId.isExternalMember()
+                ? (SimplePrincipal) SimplePrincipal.createExternalMember(certId.getDomain(),
+                        certId.getPrincipalName(), x509Cert.toString(), this)
+                : (SimplePrincipal) SimplePrincipal.create(certId.getDomain(),
+                        certId.getService(), x509Cert.toString(), this);
         principal.setUnsignedCreds(x509Cert.getSubjectX500Principal().toString());
         principal.setX509Certificate(x509Cert);
         if (certId.getRoles() != null) {

@@ -393,6 +393,18 @@ public class RsrcCtxWrapperTest {
     }
 
     @Test
+    public void testExternalMemberInUserDomainSkipsUserAuthorityValidation() throws Exception {
+        Authority userAuthority = Mockito.mock(Authority.class);
+        RsrcCtxWrapper wrapper = new RsrcCtxWrapper(Mockito.mock(ServletContext.class),
+                Mockito.mock(HttpServletRequest.class), Mockito.mock(HttpServletResponse.class),
+                new AuthorityList(), false, Mockito.mock(Authorizer.class), new Object(),
+                "apiName", false, userAuthority, "user");
+
+        wrapper.validateUserPrincipal(SimplePrincipal.create("user", "user:ext.joe@example.com"));
+        Mockito.verify(userAuthority, Mockito.never()).getUserType(Mockito.anyString());
+    }
+
+    @Test
     public void testAuthenticateUserPrincipalInvalid() {
         HttpServletRequest reqMock = Mockito.mock(HttpServletRequest.class);
         HttpServletResponse resMock = Mockito.mock(HttpServletResponse.class);
